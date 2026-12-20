@@ -1278,6 +1278,16 @@
 
     /* v46: no "Reel" label over the photo/video card */
     .post .reelTag { display: none !important; }
+
+    /* ===== v48: switch account ===== */
+    .accRow { display: flex; align-items: center; gap: 12px; padding: 10px 12px; margin: 0 0 8px; border: 1px solid var(--line); border-radius: 22px 22px 22px 6px; background: var(--surface2); cursor: pointer; text-align: left; }
+    .accRow.cur { border-color: rgba(168,85,247,0.7); background: linear-gradient(120deg, rgba(168,85,247,0.2), rgba(236,72,153,0.08)); }
+    .accRow .sAv { width: 38px; height: 38px; flex: 0 0 auto; border-radius: 52% 48% 50% 14% / 50% 50% 50% 14%; }
+    .accNm { flex: 1; min-width: 0; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .accX { background: none !important; border: none; color: var(--muted); font-size: 13px; padding: 6px 8px; width: auto; }
+    #savedAccts { margin: 0 0 14px; }
+    #who::after { content: " ⌄"; opacity: 0.7; }
+    #who:empty { display: none; }
   </style>
 </head>
 <body>
@@ -1325,6 +1335,7 @@
       <img class="logoBig" src="/logo.svg" alt="Twik Chat" />
       <h2 id="authTitle">Log in</h2>
       <p class="sub" id="authSub">Welcome back! Enter your details.</p>
+      <div id="savedAccts" hidden></div>
       <div id="bdBox" hidden>
         <p class="bdLbl">Your birthday</p>
         <div class="bdRow"><select id="bdM" aria-label="Month"></select><select id="bdD" aria-label="Day"></select><select id="bdY" aria-label="Year"></select></div>
@@ -1432,8 +1443,10 @@
         <button class="wide" id="stTerms" type="button">Terms of Service</button>
         <button class="wide" id="stPriv" type="button">Privacy Policy</button>
         <h3>About Twik</h3>
-        <p class="hint" data-notr>Twik Chat · Version 47</p>
+        <p class="hint" data-notr>Twik Chat · Version 48</p>
         <p class="hint" id="timeCheck" data-notr></p>
+        <h3>Accounts on this phone</h3>
+        <button class="wide" id="swAcct" type="button">Switch account</button>
         <button class="wide" id="logout" type="button" style="margin-top:20px">Log out</button>
         <button class="wide danger" id="delAcct" type="button">Delete my account</button>
         <button class="close" id="pClose" type="button" hidden>Close</button>
@@ -2451,6 +2464,7 @@
       $("logoutAll").addEventListener("click", async () => {
         if (!confirm("Log out of Twik on every phone and computer?")) return;
         clearCaches();
+        if (me) accRemove(me.id);
         await sb.auth.signOut({ scope: "global" });
         location.reload();
       });
@@ -2467,6 +2481,7 @@
             const r = await api("/api/me/delete", "POST", { confirm: "DELETE" });
             if (r.error) { msg.textContent = r.error; return; }
             clearCaches();
+            if (me) accRemove(me.id);
             try { await sb.auth.signOut(); } catch (e) {}
             location.reload();
           }, true);
@@ -2475,6 +2490,7 @@
 
       $("logout").addEventListener("click", async () => {
         clearCaches();
+        if (me) accRemove(me.id);
         await sb.auth.signOut();
         location.reload();
       });
@@ -2504,6 +2520,7 @@
 
         socket.on("connect_error", async (err) => {
           if (err.message === "Not logged in") {
+            if (me) accRemove(me.id);
             await sb.auth.signOut();
             location.reload();
           }
@@ -7224,6 +7241,81 @@
         $("dcGo").onclick = () => { $("mkBtn").click(); };
       })();
 
+      // ---------- Switch account: accounts saved on this phone ----------
+      const ACC_KEY = "twik_accounts";
+      function accGet() { try { const a = JSON.parse(localStorage.getItem(ACC_KEY) || "[]"); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
+      function accSet(a) { try { localStorage.setItem(ACC_KEY, JSON.stringify(a)); } catch (e) {} }
+      function accRemove(id) { accSet(accGet().filter((x) => x.id !== id)); }
+      function accSave(session) {
+        if (!session || !session.user || !session.refresh_token) return;
+        const a = accGet(), u = session.user;
+        const rec = { id: u.id, username: (u.user_metadata && u.user_metadata.username) || u.email || "user", at: session.access_token, rt: session.refresh_token };
+        const i = a.findIndex((x) => x.id === u.id);
+        if (i >= 0) a[i] = rec; else a.push(rec);
+        accSet(a);
+      }
+      sb.auth.onAuthStateChange((evt, session) => { if (session && evt !== "SIGNED_OUT") accSave(session); });
+      async function accLogin(rec) {
+        const r = await sb.auth.setSession({ access_token: rec.at, refresh_token: rec.rt });
+        if (r.error || !r.data || !r.data.session) { accRemove(rec.id); toast("Please log in to @" + rec.username + " again."); return null; }
+        accSave(r.data.session);
+        return r.data.session;
+      }
+      async function accSwitch(rec) {
+        const cur = await sb.auth.getSession();
+        if (cur.data.session) accSave(cur.data.session);
+        const ss = await accLogin(rec);
+        if (!ss) return;
+        clearCaches();
+        location.reload();
+      }
+      function accAddAnother() {
+        // leave this phone's login screen open for a new account, but keep this one saved (no server logout)
+        sb.auth.getSession().then(({ data }) => {
+          if (data.session) accSave(data.session);
+          try { Object.keys(localStorage).forEach((k) => { if (k.indexOf("sb-") === 0) localStorage.removeItem(k); }); } catch (e) {}
+          clearCaches();
+          location.reload();
+        });
+      }
+      function openSwitcher() {
+        openSheet("Switch account", (b) => {
+          const list = accGet();
+          list.forEach((rec) => {
+            const row = document.createElement("div");
+            row.className = "accRow" + (me && rec.id === me.id ? " cur" : "");
+            const av = smallAvatar(null, rec.username);
+            const nm = document.createElement("span"); nm.className = "accNm"; nm.setAttribute("data-notr", "");
+            nm.textContent = "@" + rec.username + (me && rec.id === me.id ? "  ✓" : "");
+            const x = document.createElement("button"); x.type = "button"; x.className = "accX"; x.textContent = "Remove";
+            x.onclick = (e) => { e.stopPropagation(); if (!confirm("Remove @" + rec.username + " from this phone? You can log in again any time.")) return; accRemove(rec.id); if (me && rec.id === me.id) { toast("Removed from this phone's list"); } openSwitcher(); };
+            row.onclick = () => { if (me && rec.id === me.id) { closeSheet(); return; } closeSheet(); accSwitch(rec); };
+            row.append(av, nm, x);
+            b.appendChild(row);
+          });
+          sheetBtn(b, "➕  Add another account", () => { closeSheet(); accAddAnother(); });
+          sheetNote(b, "Accounts are saved on this phone only, so you do not need to type your password again. If this is a friend's phone, tap Remove or Log out when you are done.");
+        });
+      }
+      $("swAcct").addEventListener("click", openSwitcher);
+      $("who").addEventListener("click", openSwitcher);
+      $("who").style.cursor = "pointer";
+      function renderSavedAccts() {
+        const box = $("savedAccts"); box.innerHTML = "";
+        const list = accGet();
+        box.hidden = !list.length;
+        list.forEach((rec) => {
+          const row = document.createElement("div"); row.className = "accRow";
+          const av = smallAvatar(null, rec.username);
+          const nm = document.createElement("span"); nm.className = "accNm"; nm.setAttribute("data-notr", ""); nm.textContent = "Continue as @" + rec.username;
+          const x = document.createElement("button"); x.type = "button"; x.className = "accX"; x.textContent = "✕"; x.setAttribute("aria-label", "Remove");
+          x.onclick = (e) => { e.stopPropagation(); accRemove(rec.id); renderSavedAccts(); };
+          row.onclick = async () => { nm.textContent = "..."; const ss = await accLogin(rec); if (ss) startChat(ss.user); else renderSavedAccts(); };
+          row.append(av, nm, x);
+          box.appendChild(row);
+        });
+      }
+
       // ---------- Start: are we already logged in? ----------
       const { data } = await sb.auth.getSession();
       if (data.session) {
@@ -7232,6 +7324,7 @@
       } else {
         $("authBox").hidden = false;
         setMode(false);
+        renderSavedAccts();
         if (window.__hideBoot) window.__hideBoot();
       }
     })();
