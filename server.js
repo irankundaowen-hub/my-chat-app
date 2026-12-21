@@ -1885,6 +1885,120 @@ io.on("connection", async (socket) => {
   });
 });
 
+// ---------- Pebble Drops: live photos that vanish after they are seen ----------
+const DROP_LIFE = 24 * 3600 * 1000;
+const DROP_KEEP = 365 * 24 * 3600 * 1000;
+app.post("/api/drops/upload-url", requireUser, limiter("up", 80, 60000), safe(async (req, res) => {
+  const path = req.user.id + "/drop-" + Date.now() + "-" + Math.floor(Math.random() * 1e6) + ".jpg";
+  const { data, error } = await supabase.storage.from(REELS_BUCKET).createSignedUploadUrl(path);
+  if (error) return res.status(500).json({ error: "Could not start the upload." });
+  res.json({ path, token: data.token });
+}));
+app.post("/api/drops", requireUser, limiter("dsend", 30, 60000), safe(async (req, res) => {
+  const me = req.user.id;
+  const path = String(req.body.path || "");
+  if (!path.startsWith(me + "/drop-")) return res.json({ error: "Bad photo." });
+  const wanted = Array.isArray(req.body.to) ? req.body.to.map(String).filter((x) => UUID_RE.test(x)) : [];
+  const friends = new Set(await mutualIds(me));
+  const to = [...new Set(wanted)].filter((id) => friends.has(id)).slice(0, 60);
+  if (!to.length) return res.json({ error: "Pick at least one friend." });
+  const caption = String(req.body.caption || "").slice(0, 140);
+  const prompt = String(req.body.prompt || "").slice(0, 140);
+  const { data: d, error } = await supabase.from("drops").insert({ sender_id: me, path, caption, prompt }).select("id").single();
+  if (error) { console.error("drop save:", error.message); return res.status(500).json({ error: "Could not send the drop. Did you run the v49 SQL?" }); }
+  await supabase.from("drop_recipients").insert(to.map((u) => ({ drop_id: d.id, user_id: u })));
+  const uname = (req.user.user_metadata && req.user.user_metadata.username) || "A friend";
+  to.forEach((u) => {
+    bumpSpark(me, u);
+    io.to("u:" + u).emit("drop", { from: me, username: uname });
+    pushIfAway(u, "@" + uname, "🪨 sent you a drop", { type: "dm", from: me });
+  });
+  res.json({ ok: true, sent: to.length });
+}));
+app.get("/api/drops/inbox", requireUser, safe(async (req, res) => {
+  const me = req.user.id;
+  const cutoff = new Date(Date.now() - DROP_LIFE).toISOString();
+  const { data, error } = await supabase.from("drop_recipients")
+    .select("drop_id, drops!inner(id, sender_id, caption, prompt, created_at)")
+    .eq("user_id", me).is("seen_at", null).gt("drops.created_at", cutoff);
+  if (error) return res.json({ drops: [] });
+  const rows = (data || []).map((r) => r.drops).filter(Boolean);
+  const ids = [...new Set(rows.map((d) => d.sender_id))];
+  const names = ids.length ? await namesFor(ids) : {};
+  const pics = ids.length ? await avatarsFor(ids) : {};
+  res.json({ drops: rows.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at))).map((d) => ({
+    id: d.id, from: d.sender_id, username: names[d.sender_id] || "friend", avatar: pics[d.sender_id] || null, time: utc(d.created_at),
+  })) });
+}));
+app.post("/api/drops/:id/open", requireUser, limiter("dopen", 120, 60000), safe(async (req, res) => {
+  const me = req.user.id, id = Number(req.params.id) || 0;
+  const { data: dr } = await supabase.from("drops").select("id, sender_id, path, caption, prompt, created_at").eq("id", id).maybeSingle();
+  if (!dr || Date.now() - new Date(dr.created_at).getTime() > DROP_LIFE) return res.json({ error: "This drop is gone." });
+  // mark as seen first (only once), so the picture can be opened a single time
+  const { data: upd } = await supabase.from("drop_recipients").update({ seen_at: new Date().toISOString() })
+    .eq("drop_id", id).eq("user_id", me).is("seen_at", null).select("drop_id");
+  if (!upd || !upd.length) return res.json({ error: "This drop is gone." });
+  const { data: sg } = await supabase.storage.from(REELS_BUCKET).createSignedUrl(dr.path, 90);
+  if (!sg || !sg.signedUrl) return res.json({ error: "This drop is gone." });
+  io.to("u:" + dr.sender_id).emit("drop seen", { id });
+  res.json({ url: sg.signedUrl, caption: dr.caption || "", prompt: dr.prompt || "", from: dr.sender_id });
+}));
+app.post("/api/drops/:id/react", requireUser, limiter("drx", 60, 60000), safe(async (req, res) => {
+  const me = req.user.id, id = Number(req.params.id) || 0;
+  const emoji = String(req.body.emoji || "").trim();
+  if (!emoji || emoji.length > 8) return res.json({ error: "Bad reaction." });
+  const { data: rr } = await supabase.from("drop_recipients").select("seen_at").eq("drop_id", id).eq("user_id", me).maybeSingle();
+  if (!rr || !rr.seen_at) return res.json({ error: "Open the drop first." });
+  const { data: dr } = await supabase.from("drops").select("sender_id").eq("id", id).maybeSingle();
+  if (!dr) return res.json({ error: "Gone." });
+  await supabase.from("drop_recipients").update({ reaction: emoji }).eq("drop_id", id).eq("user_id", me);
+  const uname = (req.user.user_metadata && req.user.user_metadata.username) || "A friend";
+  io.to("u:" + dr.sender_id).emit("drop react", { id, username: uname, emoji });
+  pushIfAway(dr.sender_id, "@" + uname, emoji + " reacted to your drop", { type: "dm", from: me });
+  res.json({ ok: true });
+}));
+app.post("/api/drops/:id/reply", requireUser, limiter("drep", 40, 60000), safe(async (req, res) => {
+  const me = req.user.id, id = Number(req.params.id) || 0;
+  const text = String(req.body.text || "").trim().slice(0, 500);
+  if (!text) return res.json({ error: "Type something." });
+  const { data: rr } = await supabase.from("drop_recipients").select("seen_at").eq("drop_id", id).eq("user_id", me).maybeSingle();
+  if (!rr || !rr.seen_at) return res.json({ error: "Open the drop first." });
+  const { data: dr } = await supabase.from("drops").select("sender_id").eq("id", id).maybeSingle();
+  if (!dr || !(await canMessage(me, dr.sender_id))) return res.json({ error: "You can't message this person." });
+  const full = "🪨 " + text;
+  const { data: saved, error } = await supabase.from("dms").insert({ sender_id: me, receiver_id: dr.sender_id, text: full }).select("id, created_at").single();
+  if (error) return res.status(500).json({ error: "Could not send that." });
+  const payload = { id: saved.id, from: me, to: dr.sender_id, text: full, time: utc(saved.created_at), cid: "", reply: null, reactions: [], vanish: false };
+  io.to("u:" + dr.sender_id).emit("dm", payload);
+  io.to("u:" + me).emit("dm", payload);
+  bumpSpark(me, dr.sender_id);
+  pushIfAway(dr.sender_id, "@" + ((req.user.user_metadata && req.user.user_metadata.username) || "new message"), full, { type: "dm", from: me });
+  res.json({ ok: true });
+}));
+app.get("/api/drops/mine", requireUser, safe(async (req, res) => {
+  const me = req.user.id;
+  const { data: rows } = await supabase.from("drops").select("id, path, caption, prompt, created_at, drop_recipients(user_id, seen_at, reaction)")
+    .eq("sender_id", me).gt("created_at", new Date(Date.now() - DROP_KEEP).toISOString()).order("created_at", { ascending: false }).limit(60);
+  const list = rows || [];
+  const { data: signed } = await signMany(list.map((d) => d.path));
+  const url = {}; (signed || []).forEach((x) => { url[x.path] = x.signedUrl; });
+  res.json({ drops: list.map((d) => {
+    const rec = d.drop_recipients || [];
+    return { id: d.id, url: url[d.path] || null, caption: d.caption || "", prompt: d.prompt || "", time: utc(d.created_at),
+      sent: rec.length, seen: rec.filter((r) => r.seen_at).length, reactions: rec.map((r) => r.reaction).filter(Boolean) };
+  }) });
+}));
+// tidy up drops older than a year
+setInterval(async () => {
+  try {
+    const { data } = await supabase.from("drops").select("id, path").lt("created_at", new Date(Date.now() - DROP_KEEP).toISOString()).limit(100);
+    if (data && data.length) {
+      await supabase.storage.from(REELS_BUCKET).remove(data.map((d) => d.path));
+      await supabase.from("drops").delete().in("id", data.map((d) => d.id));
+    }
+  } catch (e) {}
+}, 6 * 3600 * 1000);
+
 // ---------- Push notifications (Firebase). Optional: needs FIREBASE_SERVICE_ACCOUNT on Render ----------
 let fbAdmin = null;
 try {
