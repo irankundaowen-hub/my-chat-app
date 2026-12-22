@@ -1,7 +1,7 @@
 // Twik Chat: opens instantly by keeping the app page, the logo and the fonts on the phone.
 // The page is shown from memory first and refreshed in the background (like the big apps do).
 const STATIC = "twik-static-v2";
-const SHELL = "twik-shell-v28";
+const SHELL = "twik-shell-v29";
 const HOSTS = ["cdn.jsdelivr.net", "fonts.googleapis.com", "fonts.gstatic.com"];
 const FILES = ["/logo.svg", "/manifest.json", "/icon-192.png", "/icon-512.png", "/apple-touch-icon.png"];
 
@@ -24,21 +24,15 @@ self.addEventListener("fetch", (e) => {
   if (r.method !== "GET") return;
   const u = new URL(r.url);
 
-  // the app page
+  // the app page: always try the internet first (up to 4 seconds) so fixes show at once, else use the saved copy
   if (u.origin === self.location.origin && (r.mode === "navigate" || u.pathname === "/" || u.pathname === "/index.html")) {
     e.respondWith(
       caches.open(SHELL).then(async (c) => {
         const hit = await c.match("/");
-        const net = fetch(r).then((res) => {
-          if (res && res.ok) {
-            const old = hit && hit.headers.get("etag");
-            const now = res.headers.get("etag");
-            c.put("/", res.clone());
-            if (hit && old && now && old !== now) tellClients({ type: "update" });
-          }
-          return res;
-        }).catch(() => hit);
-        return hit || net;
+        const net = fetch(r).then((res) => { if (res && res.ok) c.put("/", res.clone()); return res; });
+        if (!hit) return net;
+        const wait = new Promise((ok) => setTimeout(() => ok(hit), 4000));
+        return Promise.race([net.catch(() => hit), wait]);
       })
     );
     return;
