@@ -1043,6 +1043,21 @@
     #pbnR { padding: 7px 14px; font-size: 13px; margin: 0; }
     #pbnR[hidden] { display: none; }
 
+    /* ===== v51 fixes ===== */
+    video::-webkit-media-controls, video::-webkit-media-controls-overlay-play-button, video::-webkit-media-controls-start-playback-button, video::-webkit-media-controls-panel { display: none !important; -webkit-appearance: none; opacity: 0 !important; }
+    #mkVid, #dpVid { transition: opacity 0.2s ease; }
+    #mkVid:not(.rdy), #dpVid:not(.rdy) { opacity: 0; }
+    /* posting banner: slim line at the very top, never covers back buttons */
+    #pbn { left: 0 !important; right: 0 !important; top: 0 !important; max-width: none !important; margin: 0 !important; padding: 0 !important; gap: 0 !important; background: transparent !important; border: none !important; box-shadow: none !important; border-radius: 0 !important; pointer-events: none; }
+    #pbn .pbnTh, #pbn .pbnTx b { display: none; }
+    #pbn .pbnTx { width: 100%; }
+    #pbn .pbnBar { height: 3px; margin: 0; border-radius: 0; background: rgba(255,255,255,0.10); }
+    #pbn.err { top: calc(env(safe-area-inset-top) + 8px) !important; left: 10px !important; right: 10px !important; max-width: 520px !important; margin: 0 auto !important; padding: 10px 12px !important; gap: 12px !important; background: #1d1e23 !important; border: 1px solid var(--line) !important; border-radius: 22px 22px 22px 6px !important; box-shadow: 0 8px 28px rgba(0,0,0,0.55) !important; pointer-events: auto; }
+    #pbn.err .pbnTx b { display: inline; }
+    #pbn.err .pbnTh { display: block; }
+    #pbn.err .pbnBar { height: 5px; margin-top: 8px; border-radius: 3px; }
+    #pbn.err #pbnT { display: inline; }
+
     /* ===== v30: motion ===== */
     button { transition: scale 0.18s cubic-bezier(0.3, 1.7, 0.5, 1); }
     button:active:not(:disabled) { scale: 0.9; }
@@ -1765,7 +1780,7 @@
 
   <!-- Pebble Drops -->
   <div id="dpCam" hidden>
-    <video id="dpVid" playsinline muted autoplay></video>
+    <video id="dpVid" playsinline muted autoplay poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" disablePictureInPicture></video>
     <img id="dpShot" alt="" hidden />
     <button id="dpClose" class="dpRound" type="button" aria-label="Close">✕</button>
     <div id="dpPrompt" class="dpPill" data-notr></div>
@@ -1845,7 +1860,7 @@
   <div id="pbn" hidden><div class="pbnTh" id="pbnTh"></div><div class="pbnTx"><b id="pbnT">Posting…</b><div class="pbnBar"><i id="pbnI"></i></div></div><button id="pbnR" type="button" hidden>Retry</button></div>
   <div id="mk" hidden>
     <div class="mkStage">
-      <video id="mkVid" playsinline muted autoplay></video>
+      <video id="mkVid" playsinline muted autoplay poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" controlsList="nodownload nofullscreen noremoteplayback" disablePictureInPicture></video>
       <div id="mkNone" hidden><p>Camera not available. You can choose from your gallery.</p></div>
       <div class="mkTop">
         <button id="mkX" class="mkRound" type="button" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></svg></button>
@@ -5733,7 +5748,7 @@
       function mkStopStream() {
         mk.token++;
         if (mk.stream) { mk.stream.getTracks().forEach((t) => t.stop()); mk.stream = null; }
-        $("mkVid").srcObject = null;
+        $("mkVid").srcObject = null; $("mkVid").classList.remove("rdy");
       }
       function mkClose() {
         if (mk.rec) { try { mk.rec.onstop = null; mk.rec.stop(); } catch (e) {} mk.rec = null; }
@@ -5774,6 +5789,7 @@
         const v = $("mkVid");
         v.srcObject = st;
         v.classList.toggle("mirror", mk.facing === "user");
+        v.classList.remove("rdy"); v.onplaying = () => v.classList.add("rdy"); setTimeout(() => v.classList.add("rdy"), 1500);
         v.play().catch(() => {});
         const tr0 = st.getVideoTracks()[0];
         const caps = tr0 && tr0.getCapabilities ? tr0.getCapabilities() : {};
@@ -5840,15 +5856,11 @@
       async function mkPhoto() {
         const v = $("mkVid");
         if (!mk.stream || !v.videoWidth) { toast("Camera not available"); return; }
-        if (window.ImageCapture && mk.facing === "environment" && MZ.cur < 1.05) {
-          try {
-            const ic = new ImageCapture(mk.stream.getVideoTracks()[0]);
-            const blob = await ic.takePhoto();
-            if (blob && blob.size > 2000) { mkAfter(new File([blob], "photo.jpg", { type: blob.type || "image/jpeg" })); return; }
-          } catch (e) { /* fall back below */ }
-        }
+        // v51: the photo is cut from the live picture with the same crop the screen shows, so photo = preview
         const z = MZ.hw ? 1 : Math.max(1, MZ.cur);
-        const sw = v.videoWidth / z, sh = v.videoHeight / z, sx = (v.videoWidth - sw) / 2, sy = (v.videoHeight - sh) / 2;
+        const er = (v.clientWidth || 1) / (v.clientHeight || 1), vr = v.videoWidth / v.videoHeight;
+        const cw = vr > er ? v.videoHeight * er : v.videoWidth, ch = vr > er ? v.videoHeight : v.videoWidth / er;
+        const sw = cw / z, sh = ch / z, sx = (v.videoWidth - sw) / 2, sy = (v.videoHeight - sh) / 2;
         const c = document.createElement("canvas");
         c.width = Math.round(sw); c.height = Math.round(sh);
         const x = c.getContext("2d");
@@ -7447,9 +7459,9 @@
         if (my !== DP.token) { if (st) st.getTracks().forEach((t) => t.stop()); return; }
         if (!st) { $("dpNone").hidden = false; return; }
         DP.stream = st;
-        const v = $("dpVid"); v.srcObject = st; v.classList.toggle("mirror", DP.facing === "user"); v.play().catch(() => {});
+        const v = $("dpVid"); v.srcObject = st; v.classList.toggle("mirror", DP.facing === "user"); v.classList.remove("rdy"); v.onplaying = () => v.classList.add("rdy"); setTimeout(() => v.classList.add("rdy"), 1500); v.play().catch(() => {});
       }
-      function dpStop() { DP.token++; if (DP.stream) { DP.stream.getTracks().forEach((t) => t.stop()); DP.stream = null; } $("dpVid").srcObject = null; }
+      function dpStop() { DP.token++; if (DP.stream) { DP.stream.getTracks().forEach((t) => t.stop()); DP.stream = null; } $("dpVid").srcObject = null; $("dpVid").classList.remove("rdy"); }
       function dpOpen() {
         $("dpCam").hidden = false; $("dpPost").hidden = true; $("dpShot").hidden = true; $("dpVid").hidden = false; $("dpBar").hidden = false; $("dpLive").hidden = false;
         $("dpPrompt").textContent = "🪨 " + ($("dcQ").textContent || ""); $("dpCap").value = ""; DP.blob = null;
@@ -7459,11 +7471,14 @@
       function dpShoot() {
         const v = $("dpVid");
         if (!DP.stream || !v.videoWidth) { toast("Camera not available"); return; }
-        const k = Math.min(1, 1600 / Math.max(v.videoWidth, v.videoHeight));
-        const c = document.createElement("canvas"); c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k);
+        const er = (v.clientWidth || 1) / (v.clientHeight || 1), vr = v.videoWidth / v.videoHeight;
+        const cw = vr > er ? v.videoHeight * er : v.videoWidth, ch = vr > er ? v.videoHeight : v.videoWidth / er;
+        const cx0 = (v.videoWidth - cw) / 2, cy0 = (v.videoHeight - ch) / 2;
+        const k = Math.min(1, 1600 / Math.max(cw, ch));
+        const c = document.createElement("canvas"); c.width = Math.round(cw * k); c.height = Math.round(ch * k);
         const x = c.getContext("2d"); x.imageSmoothingQuality = "high";
         if (DP.facing === "user") { x.translate(c.width, 0); x.scale(-1, 1); }
-        x.drawImage(v, 0, 0, c.width, c.height);
+        x.drawImage(v, cx0, cy0, cw, ch, 0, 0, c.width, c.height);
         c.toBlob((b) => {
           if (!b) return;
           DP.blob = b; dpStop();
