@@ -1047,6 +1047,9 @@
     video::-webkit-media-controls, video::-webkit-media-controls-overlay-play-button, video::-webkit-media-controls-start-playback-button, video::-webkit-media-controls-panel { display: none !important; -webkit-appearance: none; opacity: 0 !important; }
     #mkVid, #dpVid { transition: opacity 0.2s ease; }
     #mkVid:not(.rdy), #dpVid:not(.rdy) { opacity: 0; }
+    #mkVid { object-fit: contain; background: #000; }
+    .mkStage { background: #000; }
+    #mkPrev canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
     /* posting banner: slim line at the very top, never covers back buttons */
     #pbn { left: 0 !important; right: 0 !important; top: 0 !important; max-width: none !important; margin: 0 !important; padding: 0 !important; gap: 0 !important; background: transparent !important; border: none !important; box-shadow: none !important; border-radius: 0 !important; pointer-events: none; }
     #pbn .pbnTh, #pbn .pbnTx b { display: none; }
@@ -5857,18 +5860,34 @@
       async function mkPhoto() {
         const v = $("mkVid");
         if (!mk.stream || !v.videoWidth) { toast("Camera not available"); return; }
-        // v51: the photo is cut from the live picture with the same crop the screen shows, so photo = preview
-        const z = MZ.hw ? 1 : Math.max(1, MZ.cur);
-        const er = (v.clientWidth || 1) / (v.clientHeight || 1), vr = v.videoWidth / v.videoHeight;
-        const cw = vr > er ? v.videoHeight * er : v.videoWidth, ch = vr > er ? v.videoHeight : v.videoWidth / er;
-        const sw = cw / z, sh = ch / z, sx = (v.videoWidth - sw) / 2, sy = (v.videoHeight - sh) / 2;
-        const c = document.createElement("canvas");
-        c.width = Math.round(sw); c.height = Math.round(sh);
-        const x = c.getContext("2d");
-        x.imageSmoothingQuality = "high";
-        if (mk.facing === "user") { x.translate(c.width, 0); x.scale(-1, 1); }
-        x.drawImage(v, sx, sy, sw, sh, 0, 0, c.width, c.height);
-        c.toBlob((blob) => { if (blob) mkAfter(new File([blob], "photo.jpg", { type: "image/jpeg" })); }, "image/jpeg", 0.95);
+        if (mk.shooting) return;          // v52: a second tap while the photo is being made is ignored
+        mk.shooting = true;
+        try {
+          // the photo is the whole camera picture (same as the screen shows), cut only if you zoomed in
+          const z = MZ.hw ? 1 : Math.max(1, MZ.cur);
+          const sw = v.videoWidth / z, sh = v.videoHeight / z, sx = (v.videoWidth - sw) / 2, sy = (v.videoHeight - sh) / 2;
+          const c = document.createElement("canvas");
+          c.width = Math.round(sw); c.height = Math.round(sh);
+          const x = c.getContext("2d");
+          if (mk.facing === "user") { x.translate(c.width, 0); x.scale(-1, 1); }
+          x.drawImage(v, sx, sy, sw, sh, 0, 0, c.width, c.height);
+          const tk = (mk.shotTk = (mk.shotTk || 0) + 1);
+          if (mk.mode === "post") {
+            // show the picture at once, finish the file in the background
+            mk.file = null;
+            const box = $("mkPrev"); box.innerHTML = ""; box.appendChild(c);
+            $("mkCap").value = ""; $("mkMsg").textContent = "";
+            $("mkRev").hidden = false;
+            if (mk.stream) mk.stream.getTracks().forEach((t) => { t.enabled = false; });
+            mk.shooting = false;
+          }
+          c.toBlob((blob) => {
+            mk.shooting = false;
+            if (!blob || tk !== mk.shotTk) return;
+            const f = new File([blob], "photo.jpg", { type: "image/jpeg" });
+            if (mk.mode === "post") { if (!$("mkRev").hidden) mk.file = f; } else mkAfter(f);
+          }, "image/jpeg", 0.9);
+        } catch (e) { mk.shooting = false; toast("Could not take the photo"); }
       }
       function mkStartRec(maxSec) {
         if (!mk.stream) { toast("Camera not available"); return; }
