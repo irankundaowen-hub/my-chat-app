@@ -5777,12 +5777,13 @@
         $("mkNone").hidden = true;
         const wantAudio = mk.mode !== "post";
         const portrait = window.innerHeight >= window.innerWidth;
-        const hd = { facingMode: mk.facing, width: { ideal: portrait ? 1080 : 1920 }, height: { ideal: portrait ? 1920 : 1080 }, frameRate: { ideal: 30 } };
-        const plain = { facingMode: mk.facing };
+        const hd = { facingMode: mk.facing, width: { ideal: portrait ? 1536 : 2048 }, height: { ideal: portrait ? 2048 : 1536 }, aspectRatio: { ideal: portrait ? 3 / 4 : 4 / 3 }, frameRate: { ideal: 30 } };
+        const plain = { facingMode: mk.facing, aspectRatio: { ideal: portrait ? 3 / 4 : 4 / 3 } };
+        const bare = { facingMode: mk.facing };
         const aud = wantAudio ? { echoCancellation: true, noiseSuppression: true } : false;
         const tryGet = async (v, a) => { try { return await navigator.mediaDevices.getUserMedia({ video: v, audio: a }); } catch (e) { return null; } };
-        let st = (await tryGet(hd, aud)) || (await tryGet(plain, aud));
-        if (!st && wantAudio) st = (await tryGet(hd, false)) || (await tryGet(plain, false));
+        let st = (await tryGet(hd, aud)) || (await tryGet(plain, aud)) || (await tryGet(bare, aud));
+        if (!st && wantAudio) st = (await tryGet(hd, false)) || (await tryGet(plain, false)) || (await tryGet(bare, false));
         if (my !== mk.token) { if (st) st.getTracks().forEach((t) => t.stop()); return; }
         if (!st) { $("mkNone").hidden = false; $("mkFlash").hidden = true; return; }
         mk.stream = st;
@@ -7453,7 +7454,7 @@
         const my = ++DP.token;
         $("dpNone").hidden = true;
         const portrait = window.innerHeight >= window.innerWidth;
-        const hd = { facingMode: DP.facing, width: { ideal: portrait ? 1080 : 1920 }, height: { ideal: portrait ? 1920 : 1080 } };
+        const hd = { facingMode: DP.facing, width: { ideal: portrait ? 1536 : 2048 }, height: { ideal: portrait ? 2048 : 1536 }, aspectRatio: { ideal: portrait ? 3 / 4 : 4 / 3 } };
         let st = null;
         try { st = await navigator.mediaDevices.getUserMedia({ video: hd, audio: false }); } catch (e) { try { st = await navigator.mediaDevices.getUserMedia({ video: { facingMode: DP.facing }, audio: false }); } catch (e2) {} }
         if (my !== DP.token) { if (st) st.getTracks().forEach((t) => t.stop()); return; }
